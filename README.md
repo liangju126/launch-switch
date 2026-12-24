@@ -10,6 +10,8 @@ A native macOS startup items (`LaunchAgents` & `LaunchDaemons`) manager built wi
 
 **LaunchSwitch** 是一个原生 macOS 启动项管理工具，使用 Rust 与 GPUI（`gpui-kit`）构建。它可以扫描并展示系统中的 `LaunchAgents` 与 `LaunchDaemons`，通过彩色拨动开关直观地启用或禁用启动项。
 
+![LaunchSwitch 界面截图](./截图.png)
+
 ### 核心功能
 
 - **多目录启动项扫描**：自动读取以下三个常用启动项目录：
@@ -66,6 +68,8 @@ cargo test
 ## English
 
 **LaunchSwitch** is a native macOS startup items manager built with **Rust** and [`longbridge/gpui-kit`](https://github.com/longbridge/gpui-kit). It discovers `LaunchAgents` and `LaunchDaemons` on your Mac and provides colorful toggle switches to inspect, enable, or disable them.
+
+![LaunchSwitch Screenshot](./截图.png)
 
 ### Features
 
