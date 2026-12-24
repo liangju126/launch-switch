@@ -2,6 +2,8 @@
 name = "launch-switch"
 version = "1.0.0"
 edition = "2024"
+license = "MIT"
+repository = "https://github.com/liangju126/launch-switch"
 
 [dependencies]
 gpui-kit = "1.1.0"

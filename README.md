@@ -57,6 +57,10 @@ cargo test
 - 为避免误改受 macOS SIP（系统完整性保护）保护的原生系统服务，默认不扫描 `/System/Library/LaunchAgents` 与 `/System/Library/LaunchDaemons`。
 - 部分企业安全软件或自带 WatchDog（看门狗）监控的守护进程，即使关闭后仍可能被自身机制重新拉起。
 
+### 开源协议
+
+本项目基于 [MIT License](LICENSE) 开源。
+
 ---
 
 ## English
@@ -109,3 +113,7 @@ cargo test
 
 - Apple system items under `/System/Library/LaunchAgents` and `/System/Library/LaunchDaemons` are protected by SIP (System Integrity Protection) and are intentionally excluded.
 - Some security or enterprise agents include WatchDog processes that may automatically restart the service after being stopped.
+
+### License
+
+Licensed under the [MIT License](LICENSE).
