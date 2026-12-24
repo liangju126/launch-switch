@@ -1,0 +1,8 @@
+[package]
+name = "launch-switch"
+version = "1.0.0"
+edition = "2024"
+
+[dependencies]
+gpui-kit = "1.1.0"
+plist = "1"
