@@ -18,16 +18,25 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use i18n::Language;
-use startup::{StartupItem, StartupScope, load_startup_items, set_startup_item_enabled};
+use startup::{
+    StartupItem, StartupScope, load_startup_items, remove_startup_item, set_startup_item_enabled,
+};
 
 const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ScopeFilter {
+    All,
+    Scope(StartupScope),
+    Leftovers,
+}
 
 struct StartupManagerApp {
     language: Language,
     items: Vec<StartupItem>,
     pending_ids: HashSet<String>,
     status_error: Option<SharedString>,
-    filter_scope: Option<StartupScope>,
+    filter: ScopeFilter,
     search_query: String,
     search_input: Entity<InputState>,
     _subscriptions: [Subscription; 1],
@@ -52,7 +61,7 @@ impl StartupManagerApp {
             items: load_startup_items(),
             pending_ids: HashSet::new(),
             status_error: None,
-            filter_scope: None,
+            filter: ScopeFilter::All,
             search_query: String::new(),
             search_input,
             _subscriptions: [search_sub],
@@ -77,7 +86,12 @@ impl StartupManagerApp {
         .detach();
     }
 
-    fn toggle_item(&mut self, item: StartupItem, enable: bool, cx: &mut Context<Self>) {
+    fn run_item_action(
+        &mut self,
+        item: StartupItem,
+        cx: &mut Context<Self>,
+        action: impl FnOnce(&StartupItem) -> Result<(), String> + Send + 'static,
+    ) {
         if self.pending_ids.contains(&item.id) {
             return;
         }
@@ -91,7 +105,7 @@ impl StartupManagerApp {
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    let res = set_startup_item_enabled(&item, enable);
+                    let res = action(&item);
                     let items = if res.is_ok() {
                         Some(load_startup_items())
                     } else {
@@ -130,14 +144,51 @@ impl StartupManagerApp {
         .detach();
     }
 
-    fn set_scope(
+    fn toggle_item(&mut self, item: StartupItem, enable: bool, cx: &mut Context<Self>) {
+        self.run_item_action(item, cx, move |item| set_startup_item_enabled(item, enable));
+    }
+
+    fn clean_item(&mut self, item: StartupItem, cx: &mut Context<Self>) {
+        self.run_item_action(item, cx, remove_startup_item);
+    }
+
+    fn confirm_clean_item(&self, item: StartupItem, window: &mut Window, cx: &mut Context<Self>) {
+        let app = cx.entity().clone();
+        let lang = self.language;
+        let desc = lang.clean_confirm_desc(
+            &item.label,
+            item.executable.as_deref(),
+            &item.path.display().to_string(),
+            item.scope.requires_admin(),
+        );
+
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let app = app.clone();
+            let item = item.clone();
+            alert
+                .confirm()
+                .title(lang.clean_confirm_title())
+                .description(desc.clone())
+                .ok_text(lang.confirm_clean())
+                .ok_variant(ButtonVariant::Danger)
+                .cancel_text(lang.cancel())
+                .on_ok(move |_, _, cx| {
+                    app.update(cx, |this, cx| {
+                        this.clean_item(item.clone(), cx);
+                    });
+                    true
+                })
+        });
+    }
+
+    fn set_filter(
         &mut self,
-        scope: Option<StartupScope>,
+        filter: ScopeFilter,
         _: &ClickEvent,
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.filter_scope = scope;
+        self.filter = filter;
         cx.notify();
     }
 
@@ -338,10 +389,12 @@ impl StartupManagerApp {
         self.items
             .iter()
             .filter(|item| {
-                if let Some(scope) = self.filter_scope
-                    && item.scope != scope
-                {
-                    return false;
+                match self.filter {
+                    ScopeFilter::All => {}
+                    ScopeFilter::Scope(scope) if item.scope != scope => return false,
+                    ScopeFilter::Scope(_) => {}
+                    ScopeFilter::Leftovers if !item.target_missing => return false,
+                    ScopeFilter::Leftovers => {}
                 }
                 if self.search_query.is_empty() {
                     return true;
@@ -367,24 +420,30 @@ impl Render for StartupManagerApp {
         let lang = self.language;
         let filtered = self.filtered_items();
         let total_count = self.items.len();
+        let leftover_count = self.items.iter().filter(|item| item.target_missing).count();
         let shown_count = filtered.len();
 
-        let filter_options: [(Option<StartupScope>, &'static str, &'static str); 4] = [
-            (None, "filter-all", lang.filter_all()),
+        let filter_options: [(ScopeFilter, &'static str, SharedString); 5] = [
+            (ScopeFilter::All, "filter-all", lang.filter_all().into()),
             (
-                Some(StartupScope::UserAgent),
+                ScopeFilter::Scope(StartupScope::UserAgent),
                 "filter-user",
-                lang.scope_filter_label(StartupScope::UserAgent),
+                lang.scope_filter_label(StartupScope::UserAgent).into(),
             ),
             (
-                Some(StartupScope::GlobalAgent),
+                ScopeFilter::Scope(StartupScope::GlobalAgent),
                 "filter-global-agent",
-                lang.scope_filter_label(StartupScope::GlobalAgent),
+                lang.scope_filter_label(StartupScope::GlobalAgent).into(),
             ),
             (
-                Some(StartupScope::GlobalDaemon),
+                ScopeFilter::Scope(StartupScope::GlobalDaemon),
                 "filter-daemon",
-                lang.scope_filter_label(StartupScope::GlobalDaemon),
+                lang.scope_filter_label(StartupScope::GlobalDaemon).into(),
+            ),
+            (
+                ScopeFilter::Leftovers,
+                "filter-leftovers",
+                lang.filter_leftovers(leftover_count).into(),
             ),
         ];
 
@@ -453,8 +512,8 @@ impl Render for StartupManagerApp {
                         h_flex()
                             .items_center()
                             .gap_1()
-                            .children(filter_options.into_iter().map(|(scope, id, title)| {
-                                let is_active = self.filter_scope == scope;
+                            .children(filter_options.into_iter().map(|(filter, id, title)| {
+                                let is_active = self.filter == filter;
                                 Button::new(id)
                                     .small()
                                     .with_variant(if is_active {
@@ -464,7 +523,7 @@ impl Render for StartupManagerApp {
                                     })
                                     .label(title)
                                     .on_click(cx.listener(move |this, ev, window, cx| {
-                                        this.set_scope(scope, ev, window, cx)
+                                        this.set_filter(filter, ev, window, cx)
                                     }))
                             })),
                     ),
@@ -507,11 +566,13 @@ impl Render for StartupManagerApp {
                         };
                         let is_pending = self.pending_ids.contains(&item.id);
                         let item_for_toggle = (*item).clone();
+                        let item_for_clean = (*item).clone();
 
                         let label_id: SharedString = format!("label:{}", item.id).into();
                         let program_id: SharedString = format!("program:{}", item.id).into();
                         let path_id: SharedString = format!("path:{}", item.id).into();
                         let switch_id: SharedString = format!("switch:{}", item.id).into();
+                        let clean_id: SharedString = format!("clean:{}", item.id).into();
 
                         h_flex()
                             .w_full()
@@ -521,7 +582,11 @@ impl Render for StartupManagerApp {
                             .justify_between()
                             .rounded_lg()
                             .border_1()
-                            .border_color(cx.theme().border)
+                            .border_color(if item.target_missing {
+                                cx.theme().danger.opacity(0.45)
+                            } else {
+                                cx.theme().border
+                            })
                             .child(
                                 v_flex()
                                     .flex_1()
@@ -535,6 +600,13 @@ impl Render for StartupManagerApp {
                                                 Label::new(item.label.clone()).id(label_id),
                                             )
                                             .child(scope_tag)
+                                            .when(item.target_missing, |this| {
+                                                this.child(
+                                                    Tag::danger()
+                                                        .small()
+                                                        .child(lang.target_missing_badge()),
+                                                )
+                                            })
                                             .when(item.scope.requires_admin(), |this| {
                                                 this.child(
                                                     Tag::warning()
@@ -575,6 +647,27 @@ impl Render for StartupManagerApp {
                                         Tag::success().small().child(lang.enabled())
                                     } else {
                                         Tag::secondary().outline().small().child(lang.disabled())
+                                    })
+                                    .when(item.target_missing, |this| {
+                                        this.child(
+                                            Button::new(clean_id)
+                                                .danger()
+                                                .small()
+                                                .label(lang.clean())
+                                                .disabled(is_pending)
+                                                .tooltip(
+                                                    lang.clean_tooltip(item.scope.requires_admin()),
+                                                )
+                                                .on_click(cx.listener(
+                                                    move |this, _, window, cx| {
+                                                        this.confirm_clean_item(
+                                                            item_for_clean.clone(),
+                                                            window,
+                                                            cx,
+                                                        );
+                                                    },
+                                                )),
+                                        )
                                     })
                                     .child(
                                         Switch::new(switch_id)

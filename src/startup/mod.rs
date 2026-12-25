@@ -22,11 +22,13 @@ impl StartupScope {
 pub struct StartupItem {
     pub id: String,
     pub label: String,
+    pub executable: Option<String>,
     pub program: Option<String>,
     pub path: PathBuf,
     pub scope: StartupScope,
     pub enabled: bool,
     pub run_at_load: bool,
+    pub target_missing: bool,
 }
 
 /// Scans the current platform for startup items.
@@ -53,5 +55,19 @@ pub fn set_startup_item_enabled(item: &StartupItem, enable: bool) -> Result<(), 
     {
         let _ = (item, enable);
         Err("Toggling startup items is not implemented on this platform yet.".to_string())
+    }
+}
+
+/// Stops and removes a leftover startup item configuration file.
+pub fn remove_startup_item(item: &StartupItem) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        macos::remove_item(item)
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = item;
+        Err("Removing startup items is not implemented on this platform yet.".to_string())
     }
 }

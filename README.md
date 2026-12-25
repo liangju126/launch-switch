@@ -24,7 +24,8 @@ A native macOS startup items (`LaunchAgents` & `LaunchDaemons`) manager built wi
   - **用户代理**直接修改当前用户配置并立即生效，无需密码。
   - **全局代理**与**系统守护进程**自动唤起 macOS 原生管理员授权弹窗（Touch ID / 密码）完成修改与启停。
   - 后台异步执行切换操作，等待系统授权时界面不卡顿，取消授权或失败时顶部展示可关闭的提示条。
-- **实时搜索与分类筛选**：支持按名称、执行命令或 `.plist` 路径搜索，并可按分类一键过滤。
+- **实时搜索与分类筛选**：支持按名称、执行命令或 `.plist` 路径搜索，并可按分类（含“疑似残留”）一键过滤。
+- **卸载残留自动检测与清理**：自动检测 `.plist` 指向的可执行文件是否已缺失，标注 `目标缺失 · 疑似残留` 提示，并提供带二次确认弹窗的“清理”按钮（用户级配置移入废纸篓，系统级配置需管理员授权删除）。
 - **设置面板（中英双语 & 主题）**：内置右侧滑出设置抽屉，支持实时切换 **简体中文 / English**、**浅色 / 深色主题**，并附带启动项分类说明与版本信息（`v1.0.0`）。
 
 ### 启动项分类与权限说明
@@ -83,7 +84,8 @@ cargo test
   - **User Agents** toggle directly under the current user without a password prompt.
   - **Global Agents** and **Global Daemons** prompt for native macOS administrator authorization (Touch ID / password) to update `.plist` files and `launchctl` domains.
   - Runs toggle operations asynchronously in the background so the UI stays responsive, with dismissible error/cancellation alerts.
-- **Live Search & Scope Filtering**: Filter items by label, executable command, or `.plist` path, and switch between scopes.
+- **Live Search & Scope Filtering**: Filter items by label, executable command, or `.plist` path, and filter by scope (including **Leftovers**).
+- **Leftover Detection & Cleanup**: Automatically checks whether the target executable in a `.plist` is missing, tags it as `Target Missing · Leftover`, and provides a **Clean** button with a confirmation dialog (moves user `.plist` files to Trash, or prompts for admin authorization to remove system `.plist` files).
 - **Settings Drawer**: Slide-over settings sheet with instant **简体中文 / English** language switching, **Light / Dark** theme toggling, a scope legend, and version display (`v1.0.0`).
 
 ### Scopes & Permissions

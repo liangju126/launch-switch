@@ -147,8 +147,83 @@ impl Language {
 
     pub fn auth_canceled(self) -> &'static str {
         match self {
-            Self::Zh => "已取消管理员授权，启动项状态未变更。",
+            Self::Zh => "已取消管理员授权，启动项未变更。",
             Self::En => "Administrator authorization canceled; item unchanged.",
+        }
+    }
+
+    pub fn filter_leftovers(self, count: usize) -> String {
+        match self {
+            Self::Zh => format!("疑似残留 ({count})"),
+            Self::En => format!("Leftovers ({count})"),
+        }
+    }
+
+    pub fn target_missing_badge(self) -> &'static str {
+        match self {
+            Self::Zh => "目标缺失 · 疑似残留",
+            Self::En => "Target Missing · Leftover",
+        }
+    }
+
+    pub fn clean(self) -> &'static str {
+        match self {
+            Self::Zh => "清理",
+            Self::En => "Clean",
+        }
+    }
+
+    pub fn clean_tooltip(self, requires_admin: bool) -> &'static str {
+        match (self, requires_admin) {
+            (Self::Zh, true) => "停止并删除该系统级残留配置（需管理员授权）",
+            (Self::Zh, false) => "停止并将该残留配置移至废纸篓",
+            (Self::En, true) => "Stop and remove this system leftover plist (requires admin)",
+            (Self::En, false) => "Stop and move this leftover plist to Trash",
+        }
+    }
+
+    pub fn clean_confirm_title(self) -> &'static str {
+        match self {
+            Self::Zh => "确认清理疑似卸载残留？",
+            Self::En => "Clean Leftover Startup Item?",
+        }
+    }
+
+    pub fn clean_confirm_desc(
+        self,
+        label: &str,
+        executable: Option<&str>,
+        plist_path: &str,
+        requires_admin: bool,
+    ) -> String {
+        let exe_text = executable.unwrap_or("-");
+        match (self, requires_admin) {
+            (Self::Zh, false) => format!(
+                "启动项：{label}\n缺失的目标程序：{exe_text}\n配置文件：{plist_path}\n\n将先停止该服务并把配置文件移至废纸篓（可在废纸篓中恢复）。"
+            ),
+            (Self::Zh, true) => format!(
+                "启动项：{label}\n缺失的目标程序：{exe_text}\n配置文件：{plist_path}\n\n将请求管理员授权以停用服务并删除该系统级配置文件。"
+            ),
+            (Self::En, false) => format!(
+                "Label: {label}\nMissing target: {exe_text}\nConfig file: {plist_path}\n\nThis will unload the service and move the .plist file to Trash."
+            ),
+            (Self::En, true) => format!(
+                "Label: {label}\nMissing target: {exe_text}\nConfig file: {plist_path}\n\nThis requires administrator authorization to disable the service and delete the .plist file."
+            ),
+        }
+    }
+
+    pub fn confirm_clean(self) -> &'static str {
+        match self {
+            Self::Zh => "确认清理",
+            Self::En => "Remove",
+        }
+    }
+
+    pub fn cancel(self) -> &'static str {
+        match self {
+            Self::Zh => "取消",
+            Self::En => "Cancel",
         }
     }
 
