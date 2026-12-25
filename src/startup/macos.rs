@@ -1,41 +1,69 @@
 use std::{
-    collections::HashMap,
+    collections::{HashMap, hash_map::DefaultHasher},
+    ffi::OsStr,
     fs,
+    hash::{Hash as _, Hasher as _},
     io::Cursor,
     path::{Path, PathBuf},
     process::Command,
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use super::{StartupItem, StartupScope};
+use super::{RuntimeStatus, StartupItem, StartupScope};
+
+struct AppBundleInfo {
+    name: Option<String>,
+    icon: Option<PathBuf>,
+}
 
 /// Scans standard user and system-wide macOS LaunchAgent / LaunchDaemon directories.
 pub fn scan_startup_items() -> Vec<StartupItem> {
     let user_disabled = read_launchctl_disabled_user();
     let system_disabled = read_launchctl_disabled_domain("system");
+    let launchd_runtime = read_launchctl_list();
+    let ps_processes = read_ps_processes();
+    let home = std::env::var_os("HOME");
+    let mut bundle_cache: HashMap<PathBuf, AppBundleInfo> = HashMap::new();
 
-    let mut items = Vec::new();
+    let mut raw_items = Vec::new();
 
-    if let Some(home) = std::env::var_os("HOME") {
-        let user_agents = PathBuf::from(home).join("Library/LaunchAgents");
-        scan_dir(&user_agents, StartupScope::UserAgent, &user_disabled, &mut items);
+    if let Some(ref home_dir) = home {
+        let user_agents = PathBuf::from(home_dir).join("Library/LaunchAgents");
+        scan_dir(
+            &user_agents,
+            StartupScope::UserAgent,
+            &user_disabled,
+            &launchd_runtime,
+            &ps_processes,
+            home.as_deref(),
+            &mut bundle_cache,
+            &mut raw_items,
+        );
     }
 
     scan_dir(
         Path::new("/Library/LaunchAgents"),
         StartupScope::GlobalAgent,
         &user_disabled,
-        &mut items,
+        &launchd_runtime,
+        &ps_processes,
+        home.as_deref(),
+        &mut bundle_cache,
+        &mut raw_items,
     );
     scan_dir(
         Path::new("/Library/LaunchDaemons"),
         StartupScope::GlobalDaemon,
         &system_disabled,
-        &mut items,
+        &launchd_runtime,
+        &ps_processes,
+        home.as_deref(),
+        &mut bundle_cache,
+        &mut raw_items,
     );
 
-    items.sort_by(|a, b| a.scope.cmp(&b.scope).then_with(|| a.label.cmp(&b.label)));
-    items
+    raw_items.sort_by(|a, b| a.scope.cmp(&b.scope).then_with(|| a.label.cmp(&b.label)));
+    raw_items
 }
 
 /// Enables or disables a macOS LaunchAgent / LaunchDaemon item.
@@ -97,10 +125,53 @@ pub fn remove_item(item: &StartupItem) -> Result<(), String> {
     }
 }
 
+/// Reveals a file or bundle in macOS Finder (`open -R`).
+pub fn reveal_in_finder(path: &Path) -> Result<(), String> {
+    let output = Command::new("/usr/bin/open")
+        .arg("-R")
+        .arg(path)
+        .output()
+        .map_err(|err| format!("Failed to open Finder: {err}"))?;
+
+    if output.status.success() {
+        Ok(())
+    } else {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        Err(if stderr.is_empty() {
+            format!("open -R failed with status {}", output.status)
+        } else {
+            stderr
+        })
+    }
+}
+
+/// Reads a `.plist` file as formatted XML text (converts binary plists transparently).
+pub fn read_plist_preview(path: &Path) -> Result<String, String> {
+    let raw = fs::read(path).map_err(|err| format!("Failed to read {}: {err}", path.display()))?;
+    if !raw.starts_with(b"bplist")
+        && let Ok(text) = String::from_utf8(raw.clone())
+    {
+        return Ok(text);
+    }
+
+    let value = plist::Value::from_reader(Cursor::new(&raw))
+        .map_err(|err| format!("Failed to parse {}: {err}", path.display()))?;
+    let mut xml_bytes = Vec::new();
+    value
+        .to_writer_xml(&mut xml_bytes)
+        .map_err(|err| format!("Failed to format plist XML: {err}"))?;
+    String::from_utf8(xml_bytes).map_err(|err| format!("Invalid UTF-8 XML: {err}"))
+}
+
+#[allow(clippy::too_many_arguments)]
 fn scan_dir(
     dir: &Path,
     scope: StartupScope,
     disabled_overrides: &HashMap<String, bool>,
+    launchd_runtime: &HashMap<String, RuntimeStatus>,
+    ps_processes: &[(u32, String)],
+    home: Option<&OsStr>,
+    bundle_cache: &mut HashMap<PathBuf, AppBundleInfo>,
     out: &mut Vec<StartupItem>,
 ) {
     let Ok(entries) = fs::read_dir(dir) else {
@@ -112,7 +183,24 @@ fn scan_dir(
         if path.extension().and_then(|ext| ext.to_str()) != Some("plist") {
             continue;
         }
-        if let Some(item) = parse_plist_file(&path, scope, disabled_overrides) {
+        if let Some(mut item) = parse_plist_file(&path, scope, disabled_overrides, home) {
+            if let Some(exe) = item.executable.as_deref() {
+                let resolved_exe = resolve_path(exe, home);
+                if let Some(bundle) = resolved_exe.as_deref().and_then(find_outermost_app_bundle) {
+                    let info = bundle_cache
+                        .entry(bundle.clone())
+                        .or_insert_with(|| load_app_bundle_info(&bundle));
+                    item.app_name = info.name.clone();
+                    item.app_icon = info.icon.clone();
+                }
+            }
+            item.runtime_status = resolve_runtime_status(
+                &item.label,
+                item.executable.as_deref(),
+                home,
+                launchd_runtime,
+                ps_processes,
+            );
             out.push(item);
         }
     }
@@ -122,9 +210,10 @@ fn parse_plist_file(
     path: &Path,
     scope: StartupScope,
     disabled_overrides: &HashMap<String, bool>,
+    home: Option<&OsStr>,
 ) -> Option<StartupItem> {
     let value = plist::Value::from_file(path).ok()?;
-    parse_plist_value(path, scope, &value, disabled_overrides)
+    parse_plist_value(path, scope, &value, disabled_overrides, home)
 }
 
 fn parse_plist_value(
@@ -132,6 +221,7 @@ fn parse_plist_value(
     scope: StartupScope,
     value: &plist::Value,
     disabled_overrides: &HashMap<String, bool>,
+    home: Option<&OsStr>,
 ) -> Option<StartupItem> {
     let dict = value.as_dictionary()?;
 
@@ -149,7 +239,7 @@ fn parse_plist_value(
 
     let executable = extract_executable(dict);
     let program = extract_program(dict);
-    let target_missing = check_target_missing(executable.as_deref(), std::env::var_os("HOME").as_deref());
+    let target_missing = check_target_missing(executable.as_deref(), home);
     let run_at_load = dict
         .get("RunAtLoad")
         .and_then(|v| v.as_boolean())
@@ -168,6 +258,8 @@ fn parse_plist_value(
     Some(StartupItem {
         id: path.to_string_lossy().into_owned(),
         label,
+        app_name: None,
+        app_icon: None,
         executable,
         program,
         path: path.to_path_buf(),
@@ -175,6 +267,7 @@ fn parse_plist_value(
         enabled: !is_disabled,
         run_at_load,
         target_missing,
+        runtime_status: RuntimeStatus::Unknown,
     })
 }
 
@@ -204,25 +297,223 @@ fn extract_program(dict: &plist::Dictionary) -> Option<String> {
     }
 }
 
-fn check_target_missing(executable: Option<&str>, home: Option<&std::ffi::OsStr>) -> bool {
-    let Some(raw) = executable.map(str::trim).filter(|s| !s.is_empty()) else {
-        return false;
-    };
+fn resolve_path(raw: &str, home: Option<&OsStr>) -> Option<PathBuf> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
 
-    let resolved: PathBuf = if let Some(rest) = raw.strip_prefix("~/") {
-        let Some(home_dir) = home else {
-            return false;
-        };
-        PathBuf::from(home_dir).join(rest)
-    } else if raw.starts_with('/') {
-        PathBuf::from(raw)
+    if let Some(rest) = trimmed.strip_prefix("~/") {
+        let home_dir = home?;
+        Some(PathBuf::from(home_dir).join(rest))
+    } else if trimmed.starts_with('/') {
+        Some(PathBuf::from(trimmed))
     } else {
+        None
+    }
+}
+
+fn check_target_missing(executable: Option<&str>, home: Option<&OsStr>) -> bool {
+    let Some(resolved) = executable.and_then(|raw| resolve_path(raw, home)) else {
         // Non-absolute command names rely on PATH resolution; avoid false positives.
         return false;
     };
 
     // Only flag as missing when the OS confirms the path does not exist (ignore EACCES).
     matches!(resolved.try_exists(), Ok(false))
+}
+
+fn find_outermost_app_bundle(path: &Path) -> Option<PathBuf> {
+    let mut outermost: Option<PathBuf> = None;
+    for ancestor in path.ancestors() {
+        if ancestor.extension().and_then(|e| e.to_str()) == Some("app") {
+            outermost = Some(ancestor.to_path_buf());
+        }
+    }
+    outermost
+}
+
+fn load_app_bundle_info(bundle: &Path) -> AppBundleInfo {
+    let fallback_name = bundle
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .map(str::to_string);
+
+    let info_plist = bundle.join("Contents/Info.plist");
+    let Ok(value) = plist::Value::from_file(&info_plist) else {
+        return AppBundleInfo {
+            name: fallback_name,
+            icon: None,
+        };
+    };
+
+    let Some(dict) = value.as_dictionary() else {
+        return AppBundleInfo {
+            name: fallback_name,
+            icon: None,
+        };
+    };
+
+    let name = dict
+        .get("CFBundleDisplayName")
+        .or_else(|| dict.get("CFBundleName"))
+        .and_then(|v| v.as_string())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or(fallback_name);
+
+    let icns_path = find_bundle_icns(bundle, dict);
+    let icon = icns_path.and_then(|icns| convert_icns_to_cached_png(bundle, &icns));
+
+    AppBundleInfo { name, icon }
+}
+
+fn find_bundle_icns(bundle: &Path, dict: &plist::Dictionary) -> Option<PathBuf> {
+    let resources_dir = bundle.join("Contents/Resources");
+    if let Some(icon_file) = dict.get("CFBundleIconFile").and_then(|v| v.as_string()) {
+        let trimmed = icon_file.trim();
+        if !trimmed.is_empty() {
+            let direct = resources_dir.join(trimmed);
+            if direct.is_file() {
+                return Some(direct);
+            }
+            let with_ext = resources_dir.join(format!("{trimmed}.icns"));
+            if with_ext.is_file() {
+                return Some(with_ext);
+            }
+        }
+    }
+
+    let entries = fs::read_dir(&resources_dir).ok()?;
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if p.extension().and_then(|e| e.to_str()) == Some("icns") && p.is_file() {
+            return Some(p);
+        }
+    }
+    None
+}
+
+fn convert_icns_to_cached_png(bundle: &Path, icns: &Path) -> Option<PathBuf> {
+    let cache_dir = std::env::temp_dir().join("launch-switch-icons");
+    fs::create_dir_all(&cache_dir).ok()?;
+
+    let mut hasher = DefaultHasher::new();
+    bundle.hash(&mut hasher);
+    icns.hash(&mut hasher);
+    let dest = cache_dir.join(format!("{:016x}.png", hasher.finish()));
+
+    if dest.is_file() {
+        return Some(dest);
+    }
+
+    let output = Command::new("/usr/bin/sips")
+        .args(["-z", "64", "64", "-s", "format", "png"])
+        .arg(icns)
+        .arg("--out")
+        .arg(&dest)
+        .output()
+        .ok()?;
+
+    if output.status.success() && dest.is_file() {
+        Some(dest)
+    } else {
+        None
+    }
+}
+
+fn resolve_runtime_status(
+    label: &str,
+    executable: Option<&str>,
+    home: Option<&OsStr>,
+    launchd_runtime: &HashMap<String, RuntimeStatus>,
+    ps_processes: &[(u32, String)],
+) -> RuntimeStatus {
+    if let Some(status) = launchd_runtime.get(label) {
+        return *status;
+    }
+
+    if let Some(resolved_exe) = executable.and_then(|raw| resolve_path(raw, home)) {
+        let exe_str = resolved_exe.to_string_lossy();
+        for (pid, cmdline) in ps_processes {
+            if cmdline == exe_str.as_ref()
+                || cmdline
+                    .strip_prefix(exe_str.as_ref())
+                    .is_some_and(|rest| rest.starts_with(char::is_whitespace))
+            {
+                return RuntimeStatus::Running { pid: *pid };
+            }
+        }
+    }
+
+    RuntimeStatus::Unknown
+}
+
+fn read_launchctl_list() -> HashMap<String, RuntimeStatus> {
+    let Ok(output) = Command::new("/bin/launchctl").arg("list").output() else {
+        return HashMap::new();
+    };
+    if !output.status.success() {
+        return HashMap::new();
+    }
+    parse_launchctl_list(&String::from_utf8_lossy(&output.stdout))
+}
+
+fn parse_launchctl_list(text: &str) -> HashMap<String, RuntimeStatus> {
+    let mut map = HashMap::new();
+    for line in text.lines() {
+        let mut parts = line.splitn(3, '\t');
+        let (Some(pid_col), Some(status_col), Some(label_col)) =
+            (parts.next(), parts.next(), parts.next())
+        else {
+            continue;
+        };
+        let label = label_col.trim();
+        if label.is_empty() || label == "Label" {
+            continue;
+        }
+        let status = if let Ok(pid) = pid_col.trim().parse::<u32>() {
+            RuntimeStatus::Running { pid }
+        } else if let Ok(code) = status_col.trim().parse::<i32>() {
+            if code == 0 {
+                RuntimeStatus::Stopped
+            } else {
+                RuntimeStatus::Exited { code }
+            }
+        } else {
+            RuntimeStatus::Stopped
+        };
+        map.insert(label.to_string(), status);
+    }
+    map
+}
+
+fn read_ps_processes() -> Vec<(u32, String)> {
+    let Ok(output) = Command::new("/bin/ps")
+        .args(["-axo", "pid=,args="])
+        .output()
+    else {
+        return Vec::new();
+    };
+    if !output.status.success() {
+        return Vec::new();
+    }
+    parse_ps_processes(&String::from_utf8_lossy(&output.stdout))
+}
+
+fn parse_ps_processes(text: &str) -> Vec<(u32, String)> {
+    let mut list = Vec::new();
+    for line in text.lines() {
+        let trimmed = line.trim_start();
+        let Some((pid_str, args)) = trimmed.split_once(char::is_whitespace) else {
+            continue;
+        };
+        if let Ok(pid) = pid_str.parse::<u32>() {
+            list.push((pid, args.trim().to_string()));
+        }
+    }
+    list
 }
 
 fn move_to_trash_or_remove(path: &Path) -> Result<(), String> {
@@ -485,6 +776,7 @@ mod tests {
             StartupScope::UserAgent,
             &value,
             &overrides,
+            None,
         )
         .unwrap();
 
@@ -497,6 +789,47 @@ mod tests {
         assert!(item.run_at_load);
         assert!(!item.enabled);
         assert!(item.target_missing);
+    }
+
+    #[test]
+    fn finds_outermost_app_bundle() {
+        let p = Path::new("/Applications/Outer.app/Contents/Helpers/Inner.app/Contents/MacOS/Inner");
+        assert_eq!(
+            find_outermost_app_bundle(p),
+            Some(PathBuf::from("/Applications/Outer.app"))
+        );
+        assert_eq!(
+            find_outermost_app_bundle(Path::new("/usr/local/bin/daemon")),
+            None
+        );
+    }
+
+    #[test]
+    fn parses_launchctl_list_and_ps_runtime_status() {
+        let list_out = "PID\tStatus\tLabel\n1234\t0\tcom.example.running\n-\t0\tcom.example.stopped\n-\t78\tcom.example.crashed\n";
+        let launchd = parse_launchctl_list(list_out);
+        assert_eq!(
+            launchd.get("com.example.running"),
+            Some(&RuntimeStatus::Running { pid: 1234 })
+        );
+        assert_eq!(launchd.get("com.example.stopped"), Some(&RuntimeStatus::Stopped));
+        assert_eq!(
+            launchd.get("com.example.crashed"),
+            Some(&RuntimeStatus::Exited { code: 78 })
+        );
+
+        let ps_out = "  4201 /Library/Daemon/helper --daemon\n  999 /bin/zsh\n";
+        let procs = parse_ps_processes(ps_out);
+        assert_eq!(
+            resolve_runtime_status(
+                "com.daemon.helper",
+                Some("/Library/Daemon/helper"),
+                None,
+                &launchd,
+                &procs
+            ),
+            RuntimeStatus::Running { pid: 4201 }
+        );
     }
 
     #[test]

@@ -227,6 +227,104 @@ impl Language {
         }
     }
 
+    pub fn scanning(self) -> &'static str {
+        match self {
+            Self::Zh => "正在扫描启动项...",
+            Self::En => "Scanning startup items...",
+        }
+    }
+
+    pub fn running_pid(self, pid: u32) -> String {
+        match self {
+            Self::Zh => format!("运行中 · PID {pid}"),
+            Self::En => format!("Running · PID {pid}"),
+        }
+    }
+
+    pub fn exited_code(self, code: i32) -> String {
+        match self {
+            Self::Zh => format!("异常退出 ({code})"),
+            Self::En => format!("Exited ({code})"),
+        }
+    }
+
+    pub fn stopped(self) -> &'static str {
+        match self {
+            Self::Zh => "未运行",
+            Self::En => "Stopped",
+        }
+    }
+
+    pub fn reveal(self) -> &'static str {
+        match self {
+            Self::Zh => "定位",
+            Self::En => "Finder",
+        }
+    }
+
+    pub fn reveal_plist_tooltip(self) -> &'static str {
+        match self {
+            Self::Zh => "在 Finder 中显示 .plist 配置文件",
+            Self::En => "Reveal .plist file in Finder",
+        }
+    }
+
+    pub fn inspect(self) -> &'static str {
+        match self {
+            Self::Zh => "详情",
+            Self::En => "Inspect",
+        }
+    }
+
+    pub fn inspect_title(self) -> &'static str {
+        match self {
+            Self::Zh => "启动项详情",
+            Self::En => "Startup Item Details",
+        }
+    }
+
+    pub fn reveal_plist(self) -> &'static str {
+        match self {
+            Self::Zh => "在 Finder 中显示配置",
+            Self::En => "Reveal .plist",
+        }
+    }
+
+    pub fn reveal_program(self) -> &'static str {
+        match self {
+            Self::Zh => "在 Finder 中显示程序",
+            Self::En => "Reveal Program",
+        }
+    }
+
+    pub fn copy_label(self) -> &'static str {
+        match self {
+            Self::Zh => "复制 Label",
+            Self::En => "Copy Label",
+        }
+    }
+
+    pub fn plist_content(self) -> &'static str {
+        match self {
+            Self::Zh => ".plist 配置内容",
+            Self::En => ".plist Content",
+        }
+    }
+
+    pub fn command_label(self) -> &'static str {
+        match self {
+            Self::Zh => "执行命令",
+            Self::En => "Command",
+        }
+    }
+
+    pub fn plist_path_label(self) -> &'static str {
+        match self {
+            Self::Zh => "配置文件路径",
+            Self::En => "Config File",
+        }
+    }
+
     pub fn empty_state(self) -> &'static str {
         match self {
             Self::Zh => "未找到匹配的启动项。",

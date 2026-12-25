@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[cfg(target_os = "macos")]
 mod macos;
@@ -17,11 +17,22 @@ impl StartupScope {
     }
 }
 
+/// Current runtime process status reported by launchd / process table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RuntimeStatus {
+    Running { pid: u32 },
+    Exited { code: i32 },
+    Stopped,
+    Unknown,
+}
+
 /// A single startup item discovered on the system.
 #[derive(Debug, Clone)]
 pub struct StartupItem {
     pub id: String,
     pub label: String,
+    pub app_name: Option<String>,
+    pub app_icon: Option<PathBuf>,
     pub executable: Option<String>,
     pub program: Option<String>,
     pub path: PathBuf,
@@ -29,6 +40,7 @@ pub struct StartupItem {
     pub enabled: bool,
     pub run_at_load: bool,
     pub target_missing: bool,
+    pub runtime_status: RuntimeStatus,
 }
 
 /// Scans the current platform for startup items.
@@ -69,5 +81,33 @@ pub fn remove_startup_item(item: &StartupItem) -> Result<(), String> {
     {
         let _ = item;
         Err("Removing startup items is not implemented on this platform yet.".to_string())
+    }
+}
+
+/// Opens Finder and selects the given file path.
+pub fn reveal_in_finder(path: &Path) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        macos::reveal_in_finder(path)
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = path;
+        Err("Revealing files is not implemented on this platform yet.".to_string())
+    }
+}
+
+/// Reads a `.plist` file as human-readable XML text (converting binary plists when needed).
+pub fn read_plist_preview(path: &Path) -> Result<String, String> {
+    #[cfg(target_os = "macos")]
+    {
+        macos::read_plist_preview(path)
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = path;
+        Err("Plist preview is only supported on macOS.".to_string())
     }
 }

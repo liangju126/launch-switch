@@ -18,6 +18,9 @@ A native macOS startup items (`LaunchAgents` & `LaunchDaemons`) manager built wi
   - `~/Library/LaunchAgents`（**用户代理 / User Agent**）
   - `/Library/LaunchAgents`（**全局代理 / Global Agent**）
   - `/Library/LaunchDaemons`（**系统守护进程 / Global Daemon**）
+- **所属 App 名称与图标识别**：自动顺着可执行文件路径定位 `.app` Bundle，读取 `Info.plist` 中的应用显示名称并提取展示 App 图标。
+- **实时运行状态（PID / 退出码）**：结合 `launchctl list` 与进程表展示 `运行中 · PID`、`未运行` 及非零 `异常退出 (Exit Code)` 状态。
+- **Finder 定位与 `.plist` 配置预览**：支持一键在 Finder 中显示 `.plist` 或目标程序，并在右侧详情抽屉中预览完整 XML 配置与复制 Label。
 - **精确状态识别**：使用 `plist` 解析 XML 与二进制 `.plist` 配置文件（提取 `Label`、`Program` / `ProgramArguments`、`RunAtLoad`、`Disabled`），并结合 `launchctl print-disabled` 获取实际禁用状态。
 - **彩色开关与权限分级**：
   - 不同分类使用不同颜色的开关（用户代理：绿色，全局代理：蓝色，系统守护进程：洋红色）。
@@ -78,6 +81,9 @@ cargo test
   - `~/Library/LaunchAgents` (**User Agent**)
   - `/Library/LaunchAgents` (**Global Agent**)
   - `/Library/LaunchDaemons` (**Global Daemon**)
+- **App Name & Icon Resolution**: Resolves enclosing `.app` bundles from executables to display user-friendly app names and icons alongside launchd labels.
+- **Live Runtime Status**: Combines `launchctl list` and the process table to display `Running · PID`, `Stopped`, and non-zero `Exited` codes.
+- **Finder Reveal & `.plist` Inspector**: Reveal `.plist` files or executables in Finder, inspect formatted `.plist` XML content in a slide-over sheet, and copy labels.
 - **Accurate Status Detection**: Parses both XML and binary `.plist` files (`Label`, `Program` / `ProgramArguments`, `RunAtLoad`, `Disabled`) and checks `launchctl print-disabled` overrides.
 - **Colorful Toggles & Privilege Handling**:
   - Color-coded `Switch` controls per scope (green for User Agents, blue for Global Agents, magenta for Global Daemons).
